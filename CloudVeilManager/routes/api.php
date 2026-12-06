@@ -180,6 +180,8 @@ Route::namespace("App\Http\Controllers")->group(function () {
         Route::post('activations/delete/{id}', 'ManageActivationController@destroy')->where('id', '[0-9]+');
         Route::post('activations/block/{id}', 'ManageActivationController@block')->where('id', '[0-9]+');
 
+        /* Filter checks: would these URLs be blocked for an activation, user or group? */
+        Route::post('/filter-check', 'ManageFilterCheckController@check');
         /* Manage Whitelists: a user's (by email) or an activation's (by identifier) custom whitelist */
         Route::post('/whitelist', 'ManageWhitelistController@update');
     });
