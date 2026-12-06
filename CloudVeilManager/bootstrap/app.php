@@ -3,6 +3,11 @@
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Auth\AuthenticationException;
+use Illuminate\Http\Request;
+use Sentry\Laravel\Integration;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -28,5 +33,33 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {
-        //
+        // Send unhandled exceptions to Sentry (sentry-laravel 4.x, Laravel 11+).
+        Integration::handles($exceptions);
+
+        // Exceptions that should not be reported to Sentry or the log.
+        $exceptions->dontReport([
+            AuthenticationException::class,
+            AuthorizationException::class,
+            HttpException::class,
+            \Illuminate\Database\Eloquent\ModelNotFoundException::class,
+            \Illuminate\Session\TokenMismatchException::class,
+            \Illuminate\Validation\ValidationException::class,
+        ]);
+
+        // 403 errors should be redirected to login. Policy/gate failures
+        // (AuthorizationException) keep the default 403 response.
+        $exceptions->render(function (HttpException $e, Request $request) {
+            if ($e->getStatusCode() == 403 && !($e->getPrevious() instanceof AuthorizationException)) {
+                return redirect('/login?redirect=' . urlencode($request->fullUrl()));
+            }
+        });
+
+        // Keep the existing JSON shape for unauthenticated API requests.
+        $exceptions->render(function (AuthenticationException $e, Request $request) {
+            if ($request->expectsJson()) {
+                return response()->json(['error' => 'Unauthenticated.'], 401);
+            }
+
+            return redirect()->guest(route('login'));
+        });
     })->create();
