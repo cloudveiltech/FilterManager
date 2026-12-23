@@ -12,6 +12,7 @@ namespace App\Http\Controllers;
 use App\Models\AppUserActivation;
 use App\Models\SystemPlatform;
 use App\Models\SystemVersion;
+use App\Services\ManageReleases;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -19,6 +20,12 @@ use Illuminate\Support\Facades\Log;
 
 class UpdateController extends Controller
 {
+    private ManageReleases $releases;
+
+    public function __construct(ManageReleases $releases)
+    {
+        $this->releases = $releases;
+    }
 
     /**
      * Returns the update XML file.
@@ -134,6 +141,8 @@ class UpdateController extends Controller
                 ];
                 $data['date'] = "---";
             }
+
+            $data = $this->withReleases($data, $platform);
         } else {
             $data["is_web_installer"] = false;
             $data['app_name'] = "unavailable";
@@ -167,6 +176,73 @@ class UpdateController extends Controller
             ->header('Content-Type', 'text/xml');
     }
 
+    /**
+     * Swaps in what Manage offers, channel by channel. A channel Manage has nothing
+     * for keeps this app's own version, unless that version was halted in Manage.
+     */
+    private function withReleases(array $data, string $platform): array
+    {
+        $feed = $this->releases->feed($platform);
+
+        if ($feed === null) {
+            return $data;
+        }
+
+        if ($data['app_name'] === 'unavailable') {
+            $data['app_name'] = $feed['app'];
+        }
+
+        foreach ($data['channels'] as $index => $channel) {
+            $offered = $feed['channels'][$channel['release']] ?? null;
+
+            if ($offered !== null) {
+                $data['channels'][$index] = [
+                    'release' => $channel['release'],
+                    'version_number' => $offered['version'],
+                    'signature' => $offered['signature'],
+                    'full_file_name' => $offered['file_name'],
+                    'changes' => array_values(array_filter(array_map('trim', preg_split('/\R/', (string) $offered['notes'])))),
+                    'date' => Carbon::parse($offered['released_at'])->utc()->toRfc7231String(),
+                ];
+                continue;
+            }
+
+            if (in_array($channel['version_number'], $feed['halted'], true)) {
+                $channel['version_number'] = '---';
+                $channel['signature'] = '---';
+            }
+
+            $data['channels'][$index] = $channel + ['signature' => '---'];
+        }
+
+        return $data;
+    }
+
+    /**
+     * Sends the device to Manage for an installer kept there, or null when it is not.
+     */
+    private function downloadFromReleases(string $fileName)
+    {
+        $file = $this->releases->file($fileName);
+
+        if ($file === null) {
+            return null;
+        }
+
+        abort_if($file['status'] === 'halted', 410, 'This version is not available.');
+
+        return redirect()->away($file['url']);
+    }
+
+    /**
+     * Installers the Windows app fetches by name alone to repair an install. The web
+     * server answers for the ones in public/releases, so only the rest get here.
+     */
+    public function downloadByName(string $fileName)
+    {
+        return $this->downloadFromReleases($fileName) ?? abort(404);
+    }
+
     public function downloadRelease(Request $request, $activationId, $fileName)
     {
         if ($activationId == "acid") {
@@ -174,6 +250,12 @@ class UpdateController extends Controller
         }
         Log::info("Update download from " . $request->ip() . " id: " . $activationId);
         AppUserActivation::setLastUpdateRequestTime($request->ip(), $activationId);
+
+        $release = $this->downloadFromReleases($fileName);
+        if ($release !== null) {
+            return $release;
+        }
+
         $file = public_path() . "/releases/" . $fileName;
         return response()->download($file);
     }
@@ -182,6 +264,20 @@ class UpdateController extends Controller
     {
         Log::info("Latest Update download from " . $request->ip() . " id: " . $activationId);
         AppUserActivation::setLastUpdateRequestTime($request->ip(), $activationId);
+
+        $updateChannel = "Stable";
+        if(!empty($activationId)) {
+            $activation = AppUserActivation::where("identifier", $activationId)->first();
+            if($activation) {
+                $updateChannel = $activation->getUpdateChannel();
+            }
+        }
+
+        $offered = $this->releases->offered($platform, $updateChannel);
+        if ($offered !== null) {
+            return redirect()->away($offered['url']);
+        }
+
         $platforms = Cache::remember('SystemPlatform_' . $platform, 60, function() use ($platform) {
             return SystemPlatform::where('os_name', '=', $platform)->get();
         });
@@ -192,14 +288,7 @@ class UpdateController extends Controller
             return SystemVersion::where('platform_id', '=', $platformId)->where('active', '=', 1)->get();
         });
 
-        $updateChannel = "Stable";
         $version = $versions->first();
-        if(!empty($activationId)) {
-            $activation = AppUserActivation::where("identifier", $activationId)->first();
-            if($activation) {
-                $updateChannel = $activation->getUpdateChannel();
-            }
-        }
 
         $versionNumber = $version->stable;
 
@@ -211,6 +300,8 @@ class UpdateController extends Controller
                 $versionNumber = $version->beta;
                 break;
         }
+
+        abort_if($this->releases->isHalted($platform, $versionNumber), 410, 'This version is not available.');
 
         $fileName = $version->file_name . "-" . $versionNumber . "-" . $os->os_name . $version->file_ext;
 
