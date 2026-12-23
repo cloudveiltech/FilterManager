@@ -48,4 +48,9 @@ return [
                     'import' => env('SLACK_CHANNEL_IMPORTS'),
             ]
     ],
+    // The Releases section of Manage. Leave the url empty to use only this app's own versions.
+    'manage' => [
+        'url' => env('MANAGE_RELEASES_URL'),
+        'releases_cache_seconds' => env('MANAGE_RELEASES_CACHE_SECONDS', 60),
+    ],
 ];
