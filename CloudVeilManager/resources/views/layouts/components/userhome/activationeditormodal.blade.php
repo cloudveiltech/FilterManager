@@ -71,11 +71,13 @@
                         </div>
                         <div role="tabpanel" class="tab-pane" id="activationBlacklist">
                             <self-moderation-list
+                                :activation-edit="true"
                                 v-model="activationEditor.blacklist"
                                 add-button-text="Block Site"></self-moderation-list>
                         </div>
                         <div role="tabpanel" class="tab-pane" id="activationWhitelist">
                             <self-moderation-list
+                                :activation-edit="true"
                                 v-model="activationEditor.whitelist"
                                 add-button-text="Allow Site"></self-moderation-list>
                         </div>

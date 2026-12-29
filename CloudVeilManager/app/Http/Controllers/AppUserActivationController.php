@@ -23,6 +23,81 @@ class AppUserActivationController extends Controller {
     }
 
     /**
+     * Save the user dashboard's activation editor.
+     *
+     * The dashboard sends the whole activation back, so only the fields it lets this user edit are
+     * read; the rest is ignored. Of config_override only the site lists are taken, and they are
+     * merged into the stored config so the settings the dashboard doesn't show are kept.
+     *
+     * @param int $id
+     * @return \Illuminate\Http\Response
+     */
+    public function update(Request $request, $id) {
+        $user = $request->user();
+
+        if (!$user->can(['all', 'manage-own-activations'])) {
+            return response()->json(['error' => 'You do not have permission to manage your own activations.'], 400);
+        }
+
+        $activation = AppUserActivation::where('id', $id)->first();
+        if (is_null($activation)) {
+            return response()->json(['error' => 'Could not find activation to update.'], 404);
+        }
+
+        if ($activation->user_id != $user->id && !$user->can('all')) {
+            return response()->json(['error' => 'You only have permission to manage your own activations.'], 400);
+        }
+
+        $rules = ['friendly_name' => 'nullable|string|max:255'];
+        if ($user->can(['all', 'manage-checkin-days'])) {
+            $rules['check_in_days'] = 'nullable|integer|min:0';
+        }
+        if ($user->can(['all', 'manage-relaxed-policy'])) {
+            $rules['bypass_quantity'] = 'nullable|integer|min:0';
+            $rules['bypass_period'] = 'nullable|integer|min:0';
+        }
+        $input = $request->validate($rules);
+
+        // The column isn't nullable, and a cleared input arrives as null.
+        if (array_key_exists('friendly_name', $input)) {
+            $input['friendly_name'] = $input['friendly_name'] ?? '';
+        }
+        $activation->fill($input);
+
+        $siteLists = ['SelfModeration'];
+        if ($user->can(['all', 'manage-whitelisted-sites'])) {
+            $siteLists[] = 'CustomWhitelist';
+        }
+
+        $newConfig = $request->input('config_override');
+        if (is_string($newConfig)) {
+            $newConfig = json_decode($newConfig, true);
+        }
+
+        $config = $activation->config_override ?? [];
+        foreach ($siteLists as $key) {
+            if (!is_array($newConfig[$key] ?? null)) {
+                continue;
+            }
+            $sites = array_values(array_filter(array_map(
+                fn ($site) => is_string($site) ? trim($site) : '',
+                $newConfig[$key]
+            ), fn ($site) => $site !== ''));
+
+            if (empty($sites)) {
+                unset($config[$key]);
+            } else {
+                $config[$key] = $sites;
+            }
+            $activation->config_override = $config;
+        }
+
+        $activation->save();
+
+        return response('', 204);
+    }
+
+    /**
      * Process Activation Bypass Request
      *
      * @param int $id

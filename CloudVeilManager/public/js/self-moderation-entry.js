@@ -8,7 +8,7 @@ Vue.component('self-moderation-list', {
 				<ul class="list-items self-moderation">\
 					<li class="list-items-row" v-for="(item, index) in value">\
                     	<div class="site-text">\
-                        	<editable-span :isurl="isurl" v-model="value[index]" :activations="activations" placeholder="(click here to edit)">\
+                        	<editable-span :isurl="isurl" v-model="value[index]" :activations="activations" :activation-edit="activationEdit" placeholder="(click here to edit)">\
                         	</editable-span>\
                     	</div>\
                     	<div class="remove-button-container">\
@@ -18,7 +18,7 @@ Vue.component('self-moderation-list', {
 	            </ul>\
 	            </div>',
 
-    props: ['value', 'addButtonText', 'activations', 'isurl'],
+    props: ['value', 'addButtonText', 'activations', 'isurl', 'activationEdit'],
 
     data: function () {
         return {};
@@ -49,7 +49,7 @@ Vue.component('editable-span', {
 		<span name='viewer' v-if='!isEditing' @click='edit()' class='viewer width-70-percent' style='display: inline-block;' v-bind:class='{ placeholder: !value || value.value.length == 0 }'>{{ value.value || placeholder }}</span>\
 		<input name='editor' v-if='isEditing' type='text' @blur='doneEditing()' @keydown='onKeyDown' @input='onInput()' style='display: inline-block; margin-bottom: 0; margin-top: 0;'\
 			class='form-control width-70-percent' v-model='innerValue' />\
-		<select class='form-select width-25-percent' style='display: inline-block;' v-model='value.activation'>\
+		<select v-if='!activationEdit' class='form-select width-25-percent' style='display: inline-block;' v-model='value.activation'>\
             <option :value='globalId'>{{ globalId }}</option>\
             <option v-for='(item, index) in activations' :value='activations[index].identifier'>\
               {{ activations[index].device_id }}\
@@ -58,7 +58,7 @@ Vue.component('editable-span', {
 		<div class='alert-danger' v-if='error.length > 0'>{{ error }}</div>\
 	</div>",
 
-    props: ['value', 'placeholder', 'activations', 'isurl'],
+    props: ['value', 'placeholder', 'activations', 'isurl', 'activationEdit'],
 
     data: function () {
         return {

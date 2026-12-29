@@ -120,7 +120,7 @@ class BusinessController extends Controller {
 		}
 	}
 
-	private function verifyAppUserActivation(User $user, AppUserActivation $activation) {
+	private function verifyAppUserActivation(User $user, ?AppUserActivation $activation) {
 		if(!$user || !$activation) {
 			return false;
 		}
