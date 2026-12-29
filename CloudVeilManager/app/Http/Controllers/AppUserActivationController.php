@@ -84,6 +84,10 @@ class AppUserActivationController extends Controller {
                 $newConfig[$key]
             ), fn ($site) => $site !== ''));
 
+            if ($key === 'SelfModeration' && !$user->canRemoveBlockedEntries()) {
+                $sites = array_values(array_unique(array_merge($config[$key] ?? [], $sites)));
+            }
+
             if (empty($sites)) {
                 unset($config[$key]);
             } else {

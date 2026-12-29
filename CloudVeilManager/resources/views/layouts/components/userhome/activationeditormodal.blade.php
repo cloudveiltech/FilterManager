@@ -72,6 +72,8 @@
                         <div role="tabpanel" class="tab-pane" id="activationBlacklist">
                             <self-moderation-list
                                 :activation-edit="true"
+                                :can-remove="isBusinessOwner"
+                                :can-edit-existing="isBusinessOwner"
                                 v-model="activationEditor.blacklist"
                                 add-button-text="Block Site"></self-moderation-list>
                         </div>

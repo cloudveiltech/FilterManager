@@ -11,6 +11,12 @@ class ActivationEditorUser extends User
 {
     protected $table = 'users';
     public array $granted = [];
+    public array $roleNames = ['business-owner'];
+
+    public function hasRole($name, $requireAll = false)
+    {
+        return (bool) array_intersect((array) $name, $this->roleNames);
+    }
 
     public function can($permission, $requireAll = false)
     {
@@ -145,4 +151,14 @@ it('refuses users without the permission, and 404s for a missing activation', fu
 
     $this->activation->delete();
     ($this->saveAs)(['manage-own-activations'], ['friendly_name' => 'X'])->assertNotFound();
+});
+
+it('lets a regular user add blocked sites but not remove them', function () {
+    $this->owner->roleNames = ['user'];
+
+    ($this->saveAs)(['manage-own-activations'], ['config_override' => ['SelfModeration' => ['new.example']]])->assertNoContent();
+    expect($this->activation->fresh()->config_override['SelfModeration'])->toBe(['games.example', 'new.example']);
+
+    ($this->saveAs)(['manage-own-activations'], ['config_override' => ['SelfModeration' => []]])->assertNoContent();
+    expect($this->activation->fresh()->config_override['SelfModeration'])->toBe(['games.example', 'new.example']);
 });
