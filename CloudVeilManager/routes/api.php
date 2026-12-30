@@ -66,6 +66,7 @@ Route::namespace("App\Http\Controllers")->group(function () {
         Route::post('/time_restrictions', 'UserController@setTimeRestrictions');
 
         Route::get('activations', 'BusinessController@getActivations');
+        Route::put('activations/{id}', 'AppUserActivationController@update');
     });
 
     Route::group(['prefix' => 'business', 'middleware' => ['db.live', 'web', 'role:admin|business-owner']], function () {

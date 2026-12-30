@@ -518,32 +518,27 @@ function activationEditorModel() {
 	that.whitelist = [];
 	that.blacklist = [];
 
-	function convertConfigOverride(overrideString) {
-		if(overrideString) {
-			try {
-				return JSON.parse(overrideString);
-			} catch(e) {
-				return null;
-			}
-		} else {
-			return null;
-		}
+	// The lists are stored as plain strings, but self-moderation-list edits {activation, value} items.
+	function toListItems(sites) {
+		return (sites || []).map(function(site) {
+			return { activation: ACTIVATIONS_ALL_ID, value: site };
+		});
+	}
+
+	function fromListItems(items) {
+		return items.map(function(item) {
+			return item.value;
+		}).filter(function(site) {
+			return site;
+		});
 	}
 
 	that.open = function(data) {
 		Vue.set(that, 'data', data);
 
-		if(data.config_override) {
-			var configOverride = convertConfigOverride(data.config_override);
-
-			if(configOverride) {
-				that.whitelist = configOverride.CustomWhitelist || [];
-				that.blacklist = configOverride.SelfModeration || [];
-			}
-		} else {
-			that.whitelist = [];
-			that.blacklist = [];
-		}
+		var configOverride = data.config_override || {};
+		that.whitelist = toListItems(configOverride.CustomWhitelist);
+		that.blacklist = toListItems(configOverride.SelfModeration);
 
 		$("#editActivationModal").modal("show");
 	};
@@ -569,14 +564,11 @@ function activationEditorModel() {
 	}
 
 	that.save = function() {
-		var configOverride = convertConfigOverride(that.data.config_override) || {};
+		that.data.config_override = Object.assign({}, that.data.config_override, {
+			CustomWhitelist: fromListItems(that.whitelist),
+			SelfModeration: fromListItems(that.blacklist)
+		});
 
-		configOverride.CustomWhitelist = that.whitelist;
-		configOverride.SelfModeration = that.blacklist;
-
-		that.data.config_override = JSON.stringify(configOverride);
-		
-		// TODO: App user activation API
 		$.ajax("api/user/activations/" + that.data.id, {
 			method: "PUT",
 			data: JSON.stringify(that.data),

@@ -1005,6 +1005,8 @@ class UserController extends Controller
     public function setSelfModerationInfo(Request $request)
     {
         $user = \Auth::user();
+        // Set when the user may only add to the block lists: what's already on them stays.
+        $current = $user->canRemoveBlockedEntries() ? null : $this->getSelfModerationInfo($request);
 
         if ($user->can(['all', 'manage-whitelisted-sites'])) {
             if ($request->has('whitelist')) {
@@ -1021,6 +1023,7 @@ class UserController extends Controller
         } else {
             $selfModeration = [];
         }
+        $selfModeration = $this->keepExistingEntries($current['blacklist'] ?? [], $selfModeration);
         $this->saveSelfModerationList($selfModeration, $user, "SelfModeration", FILTER_VALIDATE_DOMAIN);
 
         if ($request->has('triggerBlacklist')) {
@@ -1028,16 +1031,32 @@ class UserController extends Controller
         } else {
             $customTriggerBlacklist = [];
         }
+        $customTriggerBlacklist = $this->keepExistingEntries($current['triggerBlacklist'] ?? [], $customTriggerBlacklist);
         $this->saveSelfModerationList($customTriggerBlacklist, $user, "CustomTriggerBlacklist");
 
+        // The dashboard doesn't show or send blocked apps, so leaving them out must not clear them.
         if ($request->has('appBlockList')) {
-            $customBlockedApps = Utils::purgeNulls($request->input('appBlockList'));
-        } else {
-            $customBlockedApps = [];
+            $customBlockedApps = Utils::purgeNulls($request->input('appBlockList') ?? []);
+            $customBlockedApps = $this->keepExistingEntries($current['appBlockList'] ?? [], $customBlockedApps);
+            $this->saveSelfModerationList($customBlockedApps, $user, "CustomBlockedApps");
         }
-        $this->saveSelfModerationList($customBlockedApps, $user, "CustomBlockedApps");
 
         return '{}';
+    }
+
+    /**
+     * The existing {activation, value} entries followed by the submitted ones not already there.
+     */
+    private function keepExistingEntries(array $existing, array $submitted): array
+    {
+        $entries = [];
+        foreach ([...$existing, ...array_values($submitted)] as $entry) {
+            if (!isset($entry['activation'], $entry['value'])) {
+                continue;
+            }
+            $entries[trim($entry['activation']) . '|' . trim($entry['value'])] ??= $entry;
+        }
+        return array_values($entries);
     }
 
     private function saveSelfModerationList($list, $user, $confgiKey, $filterVarFlag = FILTER_DEFAULT)

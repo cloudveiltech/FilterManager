@@ -47,16 +47,18 @@ class BusinessController extends Controller {
 			return response(json_encode(['error' => 'You do not have permission to manage your deactivation requests.']), 400);
 		}
 
-		$deactivationReq = DeactivationRequest::where('id', $id)->first();
+		$deactivationReq = $this->findDeactivationRequest($user, $id);
 
-		if(!is_null($deactivationReq)) {
-			$deactivationReq->granted = true;
-			$deactivationReq->save();
-            try {
-                event(new DeactivationRequestGranted($deactivationReq));
-            } catch (\Exception $e) {
-                Log::error($e);
-            }
+		if(is_null($deactivationReq)) {
+			return response(json_encode(['error' => 'Could not find deactivation request to grant.']), 404);
+		}
+
+		$deactivationReq->granted = true;
+		$deactivationReq->save();
+		try {
+			event(new DeactivationRequestGranted($deactivationReq));
+		} catch (\Exception $e) {
+			Log::error($e);
 		}
 
 		return response('', 204);
@@ -69,7 +71,7 @@ class BusinessController extends Controller {
 			return response(json_encode(['error' => 'You do not have permission to manage your deactivation requests.']), 400);
 		}
 
-		$deactivationReq = DeactivationRequest::where('id', $id)->first();
+		$deactivationReq = $this->findDeactivationRequest($user, $id);
 
 		if(!is_null($deactivationReq)) {
 			$deactivationReq->delete();
@@ -77,6 +79,20 @@ class BusinessController extends Controller {
 		} else {
 			return response(json_encode(['error' => 'Could not find deactivation request to delete.']), 404);
 		}
+	}
+
+	/**
+	 * The deactivation request if this user may act on it: their own, or anyone's for a user with
+	 * the 'all' permission. Someone else's looks the same as a missing one.
+	 */
+	private function findDeactivationRequest(User $user, $id) {
+		$query = DeactivationRequest::where('id', $id);
+
+		if(!$user->can('all')) {
+			$query->where('user_id', $user->id);
+		}
+
+		return $query->first();
 	}
 
 	public function getActivations(Request $request) {

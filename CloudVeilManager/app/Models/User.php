@@ -132,6 +132,15 @@ class User extends Authenticatable
         return $this->hasMany('App\Models\AppUserActivation');
     }
 
+    /**
+     * Whether the user may take entries off their own block lists. Everyone else can only add to
+     * them, so a filtered user can't unblock what was blocked for them.
+     */
+    public function canRemoveBlockedEntries(): bool
+    {
+        return $this->hasRole('business-owner') || $this->hasRole('admin');
+    }
+
     public function findActivationById($identifier)
     {
         foreach ($this->activations as $activation) {
