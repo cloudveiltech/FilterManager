@@ -63,6 +63,7 @@ class FilterChecker
         $windows = $this->windowsCategories($lists, $candidates, $configuration);
         $mac = $this->macCategories($lists, $candidates, $configuration);
 
+        $this->matcher->startCheck();
         $results = [];
         foreach ($requests as $request) {
             if ($request['host'] === null) {
@@ -104,7 +105,7 @@ class FilterChecker
 
         // The apps don't decrypt a host that is allowed outright, so nothing else applies to it.
         $hostAllow = $this->firstAllow($this->windowsMatches($windows, 'https://'.$host, $host, $bypassActive));
-        $matches = $this->windowsMatches($windows, $url, $host, $bypassActive);
+        $matches = $hostAllow === null ? $this->windowsMatches($windows, $url, $host, $bypassActive) : [];
 
         if ($hostAllow !== null) {
             [$blocked, $decidedBy] = [false, $hostAllow];
@@ -120,12 +121,26 @@ class FilterChecker
             default => 'blocked',
         };
 
-        $macBlocked = $this->macBlocked($mac, $url, $host, $bypassActive);
+        // From here on the verdict is known, so a rule that is too complex only
+        // leaves a gap in the details.
+        $notes = [];
+        try {
+            $macBlocked = $this->macBlocked($mac, $url, $host, $bypassActive);
+        } catch (RuleTooComplexException $e) {
+            $macBlocked = null;
+            $notes[] = 'The Mac result is unknown. '.$e->getMessage();
+        }
 
         // Every list that matches, whatever wins, so support can see all the reasons.
         $trace = [];
         foreach ([...$windows['main'], ...$windows['bypass']] as $category) {
-            $match = $category->match($this->matcher, $url, $host);
+            try {
+                $match = $category->match($this->matcher, $url, $host);
+            } catch (RuleTooComplexException $e) {
+                $notes[] = "The {$category->category} list is left out of the matches. ".$e->getMessage();
+
+                continue;
+            }
             if ($match !== null) {
                 $trace[] = $match;
             }
@@ -145,8 +160,9 @@ class FilterChecker
             'matches' => array_map(fn (CategoryMatch $match) => $match->toArray(), $trace),
             'mac' => [
                 'blocked' => $macBlocked,
-                'differs' => $macBlocked !== $blocked,
+                'differs' => $macBlocked === null ? null : $macBlocked !== $blocked,
             ],
+            'notes' => $notes,
         ];
     }
 
@@ -199,17 +215,33 @@ class FilterChecker
     }
 
     /**
+     * A list with a rule that is too complex is fatal only when no other list
+     * allows the URL, because an allow wins whatever that list would say.
+     *
      * @param  array<int, FilterCategory>  $categories
      * @return array<int, CategoryMatch>
+     *
+     * @throws RuleTooComplexException
      */
     private function matchAll(array $categories, string $url, string $host): array
     {
         $matches = [];
+        $tooComplex = null;
         foreach ($categories as $category) {
-            $match = $category->match($this->matcher, $url, $host);
+            try {
+                $match = $category->match($this->matcher, $url, $host);
+            } catch (RuleTooComplexException $e) {
+                $tooComplex ??= $e;
+
+                continue;
+            }
             if ($match !== null) {
                 $matches[] = $match;
             }
+        }
+
+        if ($tooComplex !== null && $this->firstAllow($matches) === null) {
+            throw $tooComplex;
         }
 
         return $matches;
@@ -375,7 +407,8 @@ class FilterChecker
     private function normalize(string $input): array
     {
         $url = strtolower(trim($input));
-        if (! str_contains($url, '://')) {
+        // Only a scheme at the start counts: a path or query may hold another URL.
+        if (! preg_match('~^[a-z][a-z0-9+.-]*://~', $url)) {
             $url = 'https://'.$url;
         }
         $url = explode('#', $url, 2)[0];

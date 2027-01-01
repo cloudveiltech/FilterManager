@@ -36,6 +36,9 @@ class UserController extends Controller
 {
     const ID_ACTIVATION_ALL = "ALL";
 
+    /** The most sites a device may add to one of its own lists. */
+    const MAX_SELF_MODERATION_ENTRIES = 1000;
+
 
     /**
      * Get information about the currently applied user data. This includes
@@ -826,6 +829,9 @@ class UserController extends Controller
                 }
 
                 if ($request->has('url') && !empty($request->input('url'))) {
+                    if ($error = $this->selfModeratedSiteError($request->input('url'), $config["CustomWhitelist"])) {
+                        return response(json_encode(['error' => $error]), 400);
+                    }
                     $config["CustomWhitelist"][] = $request->input('url');
                 } else {
                     return response(json_encode(['error' => 'Please specify a URL.']), 400);
@@ -847,6 +853,10 @@ class UserController extends Controller
             }
 
             if ($request->has('url') && !empty($request->input('url'))) {
+                // Trigger words and app names are free text; only sites become filter rules.
+                if ($key === "SelfModeration" && $error = $this->selfModeratedSiteError($request->input('url'), $config[$key])) {
+                    return response(json_encode(['error' => $error]), 400);
+                }
                 $config[$key][] = $request->input('url');
             } else {
                 return response(json_encode(['error' => 'Please specify a URL.']), 400);
@@ -857,6 +867,28 @@ class UserController extends Controller
         $activation->save();
 
         return response('', 204);
+    }
+
+    /**
+     * Why a site can't be added to a device's list, or null when it can. The
+     * clients read each entry as a filter rule, so rule syntax is refused: `@@`
+     * would turn a block entry into an allow, and wildcards are slow to match.
+     */
+    private function selfModeratedSiteError(mixed $site, array $existing): ?string
+    {
+        if (!is_string($site) || strlen($site) > 2048
+            || str_starts_with(trim($site), '@@')
+            // A single leading `*.` is how people write "and its subdomains".
+            || strpbrk(preg_replace('/^\*\./', '', trim($site)), "*^|\r\n") !== false
+            || ManageWhitelistController::normalizeDomain($site) === null) {
+            return 'Please enter a website address, such as example.com.';
+        }
+
+        if (count($existing) >= self::MAX_SELF_MODERATION_ENTRIES) {
+            return 'This list is full. Please remove a site before adding another.';
+        }
+
+        return null;
     }
 
     public function setSelfModerationInfo(Request $request)

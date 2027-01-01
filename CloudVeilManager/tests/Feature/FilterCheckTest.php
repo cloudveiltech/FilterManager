@@ -260,6 +260,50 @@ test('a rule too complex to match is reported for that URL, and the other URLs a
     ])->and($fine['decided_by'])->toMatchArray(['category' => 'adult', 'rule' => '||adult.example']);
 });
 
+test('a URL without a scheme may hold another URL in its path or query', function () {
+    $urls = ['adult.example/login?next=https://ok.example/', 'adult.example:8080/web/http://ok.example/'];
+
+    foreach (($this->check)($urls)['results'] as $i => $result) {
+        expect($result)->toMatchArray(['checked_url' => 'https://'.$urls[$i], 'verdict' => 'blocked']);
+    }
+    expect(($this->check)(['ftp://adult.example/'])['results'][0]['error'])->toBe('This is not a valid URL.');
+});
+
+test('a rule too complex to match does not hide a verdict it cannot change', function () {
+    app()->instance(AbpRuleMatcher::class, new AbpRuleMatcher(maxSteps: 50));
+    ($this->writeList)('games', ['*a*a*a*a*a*a*zzz']);
+    $path = '/'.str_repeat('a', 80);
+
+    [$blocked, $allowed] = ($this->check)(['https://adult.example'.$path, 'https://news.example'.$path])['results'];
+
+    $note = 'The games list is left out of the matches. A rule is too complex to check: *a*a*a*a*a*a*zzz (games list).';
+    expect($blocked)->toMatchArray(['verdict' => 'blocked', 'notes' => [$note]])
+        ->and($allowed)->toMatchArray(['verdict' => 'allowed', 'host_passthrough' => true, 'notes' => [$note]]);
+
+    // In a block list it can't change an allowed site either, though the other details may have gaps.
+    ($this->writeList)('gambling', ['*a*a*a*a*a*a*zzz']);
+    expect(($this->check)(['https://news.example'.$path])['results'][0])->toMatchArray(['verdict' => 'allowed', 'host_passthrough' => true]);
+});
+
+test('many slow rules share one work limit for the whole check', function () {
+    app()->instance(AbpRuleMatcher::class, new AbpRuleMatcher(maxCheckSteps: 2000));
+    ($this->writeList)('adult', ['||adult.example', ...array_map(fn (int $i) => '*a*a*zzz'.$i, range(1, 50))]);
+    $slow = 'https://example.org/'.str_repeat('a', 40);
+
+    $results = ($this->check)([$slow, $slow])['results'];
+
+    expect($results[0]['error'])->toStartWith('This check reached its work limit at the rule')
+        ->and($results[1]['error'])->toStartWith('This check reached its work limit at the rule')
+        // The next check starts with a full limit.
+        ->and(($this->check)(['https://news.example/'])['results'][0]['verdict'])->toBe('allowed');
+});
+
+test('localhost is never looked up in domain rules, as in the clients', function () {
+    ($this->writeList)('adult', ['||localhost']);
+
+    expect(($this->check)(['http://localhost/'])['results'][0])->toMatchArray(['verdict' => 'allowed', 'matches' => []]);
+});
+
 test('time restrictions are not part of the check', function () {
     $this->group->forceFill(['config_cache' => json_encode([
         ...json_decode($this->group->config_cache, true),
@@ -356,6 +400,18 @@ test('the admin page shows malformed query values as errors instead of failing',
         ->get('/admin/filter-check?target[]=user_id&target_id[]=1&urls=adult.example')
         ->assertOk()
         ->assertSee('must be a string');
+});
+
+test('the admin page keeps the verdict and notes the list it could not check', function () {
+    app()->instance(AbpRuleMatcher::class, new AbpRuleMatcher(maxSteps: 50));
+    ($this->writeList)('games', ['*a*a*a*a*a*a*zzz']);
+
+    $this->withoutVite()
+        ->withoutMiddleware([CheckIfAdmin::class, AuthenticateSession::class])
+        ->get('/admin/filter-check?'.http_build_query(['target' => 'group_id', 'target_id' => $this->group->id, 'urls' => 'adult.example/'.str_repeat('a', 80)]))
+        ->assertOk()
+        ->assertSee('||adult.example')
+        ->assertSee('The games list is left out of the matches.');
 });
 
 test('the admin page shows a failed list search on the page', function () {

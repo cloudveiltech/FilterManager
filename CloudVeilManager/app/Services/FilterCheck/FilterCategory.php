@@ -79,6 +79,8 @@ class FilterCategory
             }
         }
 
+        // The client never looks up hosts without a dot, such as localhost, so a
+        // `||localhost` rule does nothing there and must do nothing here.
         $labels = explode('.', $host);
         if (count($labels) < 2 || $this->domains === []) {
             return null;

@@ -16,7 +16,15 @@ class AbpRuleMatcher
      */
     public const MAX_STEPS = 1_000_000;
 
+    /**
+     * How many steps all rules together may take in one check, a few seconds of
+     * work. Without it, many rules that each stay under MAX_STEPS add up.
+     */
+    public const MAX_CHECK_STEPS = 20_000_000;
+
     private int $steps = 0;
+
+    private int $checkSteps = 0;
 
     /**
      * Rule positions already known not to match, keyed by part index and how
@@ -30,10 +38,21 @@ class AbpRuleMatcher
 
     private AbpRule $rule;
 
-    public function __construct(private readonly int $maxSteps = self::MAX_STEPS) {}
+    public function __construct(
+        private readonly int $maxSteps = self::MAX_STEPS,
+        private readonly int $maxCheckSteps = self::MAX_CHECK_STEPS,
+    ) {}
 
     /**
-     * @throws RuleTooComplexException When the rule needs more than the step limit.
+     * Start a new check with a full work limit.
+     */
+    public function startCheck(): void
+    {
+        $this->checkSteps = 0;
+    }
+
+    /**
+     * @throws RuleTooComplexException When the rule, or the check so far, needs more than its step limit.
      */
     public function matches(AbpRule $rule, string $url, string $referer = ''): bool
     {
@@ -109,6 +128,9 @@ class AbpRuleMatcher
 
         if (++$this->steps > $this->maxSteps) {
             throw new RuleTooComplexException($this->rule);
+        }
+        if (++$this->checkSteps > $this->maxCheckSteps) {
+            throw new RuleTooComplexException($this->rule, checkLimitReached: true);
         }
 
         $key = $index.':'.strlen($url);

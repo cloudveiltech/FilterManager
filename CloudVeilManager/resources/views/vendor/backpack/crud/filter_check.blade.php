@@ -124,6 +124,10 @@
                                         </tbody>
                                     </table>
                                 @endif
+
+                                @foreach ($result['notes'] as $note)
+                                    <p class="text-muted small mb-0 mt-2 text-break">{{ $note }}</p>
+                                @endforeach
                             @endif
                         </div>
                     </div>
