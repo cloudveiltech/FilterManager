@@ -97,7 +97,7 @@ class ManageWhitelistController extends Controller
      * The lowercase hostname in a domain or URL (`https://Sub.Example.com/path` => `sub.example.com`),
      * or null when there isn't one. A leading `*.` or `.` wildcard is dropped.
      */
-    private static function normalizeDomain(string $value): ?string
+    public static function normalizeDomain(string $value): ?string
     {
         $host = parse_url(static::asUrl($value), PHP_URL_HOST);
         if (!is_string($host)) {

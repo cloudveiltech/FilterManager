@@ -9,7 +9,6 @@
 
 namespace App\Http\Controllers;
 
-use App\Client\PlainTextFilteringListType;
 use App\Events\DeactivationRequestReceived;
 use App\Models\AppUserActivation;
 use App\Models\DeactivationRequest;
@@ -21,6 +20,7 @@ use App\Models\Role;
 use App\Models\SystemPlatform;
 use App\Models\Traits\TimerRestrictionsTrait;
 use App\Models\User;
+use App\Services\ClientConfigurationBuilder;
 use App\Models\Helpers\UserActivationAttemptResult;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -35,6 +35,9 @@ use Illuminate\Support\Facades\Validator;
 class UserController extends Controller
 {
     const ID_ACTIVATION_ALL = "ALL";
+
+    /** The most sites a device may add to one of its own lists. */
+    const MAX_SELF_MODERATION_ENTRIES = 1000;
 
 
     /**
@@ -329,150 +332,7 @@ class UserController extends Controller
 
     private function mergeConfigurations($userGroup, $thisUser, $activation)
     {
-        if (!is_null($userGroup)) {
-            if ($userGroup->config_cache == null || strlen($userGroup->config_cache) == 0) {
-                $userGroup->rebuildGroupData();
-            }
-
-            $groupConfiguration = json_decode($userGroup->config_cache, true) ?? [];
-            $userConfiguration = $thisUser->config_override ?? [];
-            $activationConfiguration = $activation->config_override ?? [];
-
-            $activationConfiguration = Utils::purgeNulls($activationConfiguration);
-
-            $configuration = array_merge($groupConfiguration, $userConfiguration, $activationConfiguration);
-
-            /* -------------------------------------------------------------- */
-            /*                 Merge the category overrides                   */
-            /* -------------------------------------------------------------- */
-            // User and activation CategoryOverrides adjust the group's ConfiguredLists per
-            // category: change its ListType, add a category the group doesn't assign, or remove
-            // one it does ('Ignored'). An activation override wins over a user override for the
-            // same category. Applied before the DisableBypass rewrite below so overridden bypass
-            // lists are converted to blacklists like any other.
-            $categoryOverrides = array_merge(
-                $userConfiguration['CategoryOverrides'] ?? [],
-                $activationConfiguration['CategoryOverrides'] ?? []
-            );
-            if (!empty($categoryOverrides)) {
-                $mergedCategoryOverrides = [];
-                foreach ($categoryOverrides as $categoryOverride) {
-                    if (isset($categoryOverride['categoryId'], $categoryOverride['override'])) {
-                        $mergedCategoryOverrides[$categoryOverride['categoryId']] = $categoryOverride;
-                    }
-                }
-
-                // Resolve every referenced category in one query — this runs on /config/get and
-                // /config/check, which both clients poll on a timer, so a per-override lookup here
-                // would be N extra queries per poll per device.
-                $categories = FilterList::whereIn('id', array_keys($mergedCategoryOverrides))
-                    ->get()
-                    ->keyBy('id');
-
-                $configuration['ConfiguredLists'] = $configuration['ConfiguredLists'] ?? [];
-                foreach ($mergedCategoryOverrides as $categoryOverride) {
-                    $category = $categories->get((int) $categoryOverride['categoryId']);
-                    if (is_null($category)) {
-                        continue;
-                    }
-                    $path = $category->getRelativeListPath();
-                    // look for the category in the ConfiguredLists array
-                    $matchIndex = array_search($path, array_column($configuration['ConfiguredLists'], 'RelativeListPath'));
-                    if ($matchIndex !== false) {
-                        if ($categoryOverride['override'] == 'Ignored') {
-                            // remove the category from the ConfiguredLists array
-                            unset($configuration['ConfiguredLists'][$matchIndex]);
-                            $configuration['ConfiguredLists'] = array_values($configuration['ConfiguredLists']);
-                        } else {
-                            // merge the category override into the existing category
-                            $configuration['ConfiguredLists'][$matchIndex]['ListType'] = $categoryOverride['override'];
-                        }
-                    } elseif ($categoryOverride['override'] != 'Ignored') {
-                        // add the category override to the ConfiguredLists array
-                        $configuration['ConfiguredLists'][] = [
-                            'ListType' => $categoryOverride['override'],
-                            'RelativeListPath' => $path,
-                        ];
-                    }
-                }
-            }
-            // Internal to the manager — clients only see the resulting ConfiguredLists, and the
-            // key would otherwise change the /config/check hash.
-            unset($configuration['CategoryOverrides']);
-
-            /* -------------------------------------------------------------- */
-            /*                 Merge the arrays for these keys                */
-            /* -------------------------------------------------------------- */
-            $properties = [
-                'SelfModeration',
-                'CustomWhitelist',
-                'CustomBypasslist',
-                'CustomTriggerBlacklist',
-                'CustomBlockedApps'
-            ];
-
-            foreach ($properties as $property) {
-                $configuration[$property] = [];
-                // merge the arrays, remove duplicates and reset the keys
-                $userConfig = $userConfiguration[$property] ?? [];
-                $activationConfig = $activationConfiguration[$property] ?? [];
-                if(is_array($userConfig) && is_array($activationConfig)) {
-                    $configuration[$property] = array_values(array_unique(array_merge($userConfig, $activationConfig)));
-                }
-            }
-
-            $configuration = Utils::purgeNullsFromSelfModerationArrays($configuration);
-
-            $configuration['CustomTriggerBlacklist'] = array_map("strtolower", $configuration['CustomTriggerBlacklist']);
-
-            $configuration['DebugEnabled'] = 0;
-            if ($activation->debug_enabled) {
-                $configuration['DebugEnabled'] = $activation->debug_enabled;
-            } else if (isset($userConfiguration["DebugEnabled"])) {
-                $configuration['DebugEnabled'] = $userConfiguration["DebugEnabled"];
-            } else if (isset($groupConfiguration["DebugEnabled"])) {
-                $configuration['DebugEnabled'] = $groupConfiguration["DebugEnabled"];
-            }
-
-            if ($activation->bypass_quantity) {
-                $configuration['BypassesPermitted'] = $activation->bypass_quantity;
-            }
-
-            if ($activation->bypass_period) {
-                $configuration['BypassDuration'] = $activation->bypass_period;
-            }
-
-            if ($thisUser->enable_relaxed_policy_passcode) {
-                $configuration['EnableRelaxedPolicyPasscode'] = $thisUser->enable_relaxed_policy_passcode;
-            }
-
-            $configuration["FriendlyName"] = $activation->friendly_name;
-
-            $bypassDisabled = $configuration["DisableBypass"] ?? false;
-            if ($bypassDisabled || !isset($configuration['BypassesPermitted'])) {
-                $configuration['BypassesPermitted'] = 0;
-            }
-            if ($bypassDisabled || !isset($configuration['BypassDuration'])) {
-                $configuration['BypassDuration'] = 0;
-            }
-
-            if($bypassDisabled) {
-                $configuration["SelfModeration"] = array_merge($configuration["SelfModeration"] ?? [], $configuration["CustomBypasslist"] ?? []);
-                foreach ($configuration["ConfiguredLists"] as &$list) {
-                    if($list["ListType"] == PlainTextFilteringListType::BypassList) {
-                        $list["ListType"] = PlainTextFilteringListType::Blacklist;
-                    }
-                }
-            }
-
-            if (isset($configuration["TimeRestrictionsTemplates"])) {
-                $configuration["TimeRestrictions"] = AppUserActivation::applyTemplates($configuration["TimeRestrictions"] ?? [], $configuration["TimeRestrictionsTemplates"] ?? []);
-                unset($configuration["TimeRestrictionsTemplates"]);
-            }
-            return $configuration;
-        } else {
-            return null;
-        }
+        return app(ClientConfigurationBuilder::class)->build($userGroup, $thisUser, $activation);
     }
 
     /**
@@ -969,6 +829,9 @@ class UserController extends Controller
                 }
 
                 if ($request->has('url') && !empty($request->input('url'))) {
+                    if ($error = $this->selfModeratedSiteError($request->input('url'), $config["CustomWhitelist"])) {
+                        return response(json_encode(['error' => $error]), 400);
+                    }
                     $config["CustomWhitelist"][] = $request->input('url');
                 } else {
                     return response(json_encode(['error' => 'Please specify a URL.']), 400);
@@ -990,6 +853,10 @@ class UserController extends Controller
             }
 
             if ($request->has('url') && !empty($request->input('url'))) {
+                // Trigger words and app names are free text; only sites become filter rules.
+                if ($key === "SelfModeration" && $error = $this->selfModeratedSiteError($request->input('url'), $config[$key])) {
+                    return response(json_encode(['error' => $error]), 400);
+                }
                 $config[$key][] = $request->input('url');
             } else {
                 return response(json_encode(['error' => 'Please specify a URL.']), 400);
@@ -1000,6 +867,36 @@ class UserController extends Controller
         $activation->save();
 
         return response('', 204);
+    }
+
+    /**
+     * Why a site can't be added to a device's list, or null when it can.
+     */
+    private function selfModeratedSiteError(mixed $site, array $existing): ?string
+    {
+        if (!is_string($site) || strlen($site) > 2048
+            || $this->hasRuleSyntax($site)
+            || ManageWhitelistController::normalizeDomain($site) === null) {
+            return 'Please enter a website address, such as example.com.';
+        }
+
+        if (count($existing) >= self::MAX_SELF_MODERATION_ENTRIES) {
+            return 'This list is full. Please remove a site before adding another.';
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether a site holds filter rule syntax. The clients read each entry as a
+     * rule, so `@@` would turn a block entry into an allow, and wildcards are
+     * slow to match.
+     */
+    private function hasRuleSyntax(string $site): bool
+    {
+        // A single leading `*.` is how people write "and its subdomains".
+        return str_contains($site, '@@')
+            || strpbrk(preg_replace('/^\*\./', '', trim($site)), "*^|\r\n") !== false;
     }
 
     public function setSelfModerationInfo(Request $request)
@@ -1067,6 +964,7 @@ class UserController extends Controller
 
         foreach ($perActivationsList as $key => $list) {
             if ($key == self::ID_ACTIVATION_ALL) {
+                $list = $this->withoutNewRuleSyntax($list, $userConfig[$confgiKey] ?? [], $confgiKey);
                 $userConfig[$confgiKey] = $list;
                 $user->config_override = $userConfig;
                 $user->save();
@@ -1074,12 +972,27 @@ class UserController extends Controller
                 $activation = $user->findActivationById($key);
                 if ($activation != null) {
                     $config = $activation->config_override;
+                    $list = $this->withoutNewRuleSyntax($list, $config[$confgiKey] ?? [], $confgiKey);
                     $config[$confgiKey] = $list;
                     $activation->config_override = $config;
                     $activation->save();
                 }
             }
         }
+    }
+
+    /**
+     * Drop sites that hold rule syntax, like other invalid entries. This saves
+     * the whole list, so older entries with wildcards stay; `@@` never does.
+     */
+    private function withoutNewRuleSyntax(array $list, array $stored, string $configKey): array
+    {
+        if (!in_array($configKey, ["SelfModeration", "CustomWhitelist"], true)) {
+            return $list;
+        }
+
+        return array_values(array_filter($list, fn ($site) => !$this->hasRuleSyntax($site)
+            || (!str_contains($site, '@@') && in_array($site, $stored, true))));
     }
 
     private function preparePerUserActivationsArray($user)
