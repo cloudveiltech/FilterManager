@@ -870,16 +870,12 @@ class UserController extends Controller
     }
 
     /**
-     * Why a site can't be added to a device's list, or null when it can. The
-     * clients read each entry as a filter rule, so rule syntax is refused: `@@`
-     * would turn a block entry into an allow, and wildcards are slow to match.
+     * Why a site can't be added to a device's list, or null when it can.
      */
     private function selfModeratedSiteError(mixed $site, array $existing): ?string
     {
         if (!is_string($site) || strlen($site) > 2048
-            || str_starts_with(trim($site), '@@')
-            // A single leading `*.` is how people write "and its subdomains".
-            || strpbrk(preg_replace('/^\*\./', '', trim($site)), "*^|\r\n") !== false
+            || $this->hasRuleSyntax($site)
             || ManageWhitelistController::normalizeDomain($site) === null) {
             return 'Please enter a website address, such as example.com.';
         }
@@ -889,6 +885,18 @@ class UserController extends Controller
         }
 
         return null;
+    }
+
+    /**
+     * Whether a site holds filter rule syntax. The clients read each entry as a
+     * rule, so `@@` would turn a block entry into an allow, and wildcards are
+     * slow to match.
+     */
+    private function hasRuleSyntax(string $site): bool
+    {
+        // A single leading `*.` is how people write "and its subdomains".
+        return str_contains($site, '@@')
+            || strpbrk(preg_replace('/^\*\./', '', trim($site)), "*^|\r\n") !== false;
     }
 
     public function setSelfModerationInfo(Request $request)
@@ -937,6 +945,7 @@ class UserController extends Controller
 
         foreach ($perActivationsList as $key => $list) {
             if ($key == self::ID_ACTIVATION_ALL) {
+                $list = $this->withoutNewRuleSyntax($list, $userConfig[$confgiKey] ?? [], $confgiKey);
                 $userConfig[$confgiKey] = $list;
                 $user->config_override = $userConfig;
                 $user->save();
@@ -944,12 +953,27 @@ class UserController extends Controller
                 $activation = $user->findActivationById($key);
                 if ($activation != null) {
                     $config = $activation->config_override;
+                    $list = $this->withoutNewRuleSyntax($list, $config[$confgiKey] ?? [], $confgiKey);
                     $config[$confgiKey] = $list;
                     $activation->config_override = $config;
                     $activation->save();
                 }
             }
         }
+    }
+
+    /**
+     * Drop sites that hold rule syntax, like other invalid entries. This saves
+     * the whole list, so older entries with wildcards stay; `@@` never does.
+     */
+    private function withoutNewRuleSyntax(array $list, array $stored, string $configKey): array
+    {
+        if (!in_array($configKey, ["SelfModeration", "CustomWhitelist"], true)) {
+            return $list;
+        }
+
+        return array_values(array_filter($list, fn ($site) => !$this->hasRuleSyntax($site)
+            || (!str_contains($site, '@@') && in_array($site, $stored, true))));
     }
 
     private function preparePerUserActivationsArray($user)
